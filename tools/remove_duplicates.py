@@ -16,7 +16,7 @@ TOOLS_DIR = Path(__file__).parent
 sys.path.insert(0, str(TOOLS_DIR))
 from mac_ui import show_popup, ask_yes_no  # noqa: E402
 
-LOCAL_SFX_DIR = Path("/Users/thompson/Library/CloudStorage/OneDrive-SinclairCommunityCollege/Sinclair/SFX Libraries")
+LOCAL_SFX_DIR = Path.home() / "Library/CloudStorage/OneDrive-SinclairCommunityCollege/Sinclair/SFX Libraries"
 QUARANTINE_DIR = LOCAL_SFX_DIR.parent / "_Duplicates_Quarantine"
 REPORT_FILE = QUARANTINE_DIR / "quarantine_log.txt"
 ALLOWED_EXTENSIONS = {".wav", ".mp3", ".aiff", ".aif", ".ogg", ".flac", ".m4a"}

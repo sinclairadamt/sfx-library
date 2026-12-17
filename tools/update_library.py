@@ -9,6 +9,8 @@ Reports the outcome in a native macOS dialog.
 """
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,16 +23,74 @@ sys.path.insert(0, str(TOOLS_DIR))
 from build_index import iter_audio_files, build_entry  # noqa: E402
 from mac_ui import show_popup  # noqa: E402
 
-LOCAL_SFX_DIR = Path("/Users/thompson/Library/CloudStorage/OneDrive-SinclairCommunityCollege/Sinclair/SFX Libraries")
+LOCAL_SFX_DIR = Path.home() / "Library/CloudStorage/OneDrive-SinclairCommunityCollege/Sinclair/SFX Libraries"
 DATA_JSON = REPO_DIR / "data.json"
 WORKERS = 8
+
+# GitHub accounts: the repo is pushed as PUSH_ACCOUNT, then gh is switched
+# back to DEFAULT_ACCOUNT. Both must be logged in via `gh auth login`.
+PUSH_ACCOUNT = "sinclairadamt"
+DEFAULT_ACCOUNT = "adamjthompson"
+
+# Apps launched from Finder get a minimal PATH, so look for gh explicitly.
+GH_BIN = (
+    shutil.which('gh')
+    or next((p for p in ('/opt/homebrew/bin/gh', '/usr/local/bin/gh') if Path(p).exists()), None)
+)
 
 
 def run_git(*args):
     return subprocess.run(
         ['git', *args], cwd=REPO_DIR, check=True,
         capture_output=True, text=True,
+        env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'},
     )
+
+
+def gh_switch(user):
+    subprocess.run(
+        [GH_BIN, 'auth', 'switch', '--hostname', 'github.com', '--user', user],
+        check=True, capture_output=True, text=True,
+    )
+
+
+def unpushed_commit_count():
+    """Commits on local main not yet on origin/main (e.g. from a failed push)."""
+    try:
+        return int(run_git('rev-list', '--count', 'origin/main..HEAD').stdout.strip())
+    except (subprocess.CalledProcessError, ValueError):
+        return 0
+
+
+def push_to_github(commit=True):
+    """Commit data.json (if commit) and push it as PUSH_ACCOUNT, always
+    switching gh back to DEFAULT_ACCOUNT afterward."""
+    if not GH_BIN:
+        raise RuntimeError("GitHub CLI (gh) not found. Install it with: brew install gh")
+
+    try:
+        gh_switch(PUSH_ACCOUNT)
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(
+            f"Could not switch GitHub account to {PUSH_ACCOUNT}:\n{e.stderr or e.stdout}\n"
+            f"Log in once in Terminal with: gh auth login"
+        )
+
+    try:
+        if commit:
+            run_git('add', 'data.json')
+            run_git('commit', '-m', 'Automated library update via update_library.py')
+        # Use gh (now on PUSH_ACCOUNT) as the credential helper for this push only.
+        run_git(
+            '-c', 'credential.helper=',
+            '-c', f'credential.helper=!"{GH_BIN}" auth git-credential',
+            'push', 'origin', 'main',
+        )
+    finally:
+        try:
+            gh_switch(DEFAULT_ACCOUNT)
+        except subprocess.CalledProcessError as e:
+            print(f"Warning: could not switch gh back to {DEFAULT_ACCOUNT}: {e.stderr}", file=sys.stderr)
 
 
 def scan_library():
@@ -74,7 +134,8 @@ def main():
     )
 
     status = run_git('status', '--porcelain', '--', 'data.json')
-    if not status.stdout.strip():
+    data_changed = bool(status.stdout.strip())
+    if not data_changed and unpushed_commit_count() == 0:
         show_popup(
             "Sinclair Sound Library",
             f"Scan complete!\n\nTotal Library Size: {len(entries)} sounds\nNo changes detected. Skipping GitHub push.",
@@ -89,12 +150,12 @@ def main():
         message += f"Files removed: {-delta}\n"
 
     try:
-        run_git('add', 'data.json')
-        run_git('commit', '-m', 'Automated library update via update_library.py')
-        run_git('push', 'origin', 'main')
-        message += "\nSuccessfully pushed to GitHub!"
+        push_to_github(commit=data_changed)
+        message += f"\nSuccessfully pushed to GitHub as {PUSH_ACCOUNT}!"
     except subprocess.CalledProcessError as e:
         message += f"\nGitHub push failed:\n{e.stderr or e.stdout}"
+    except RuntimeError as e:
+        message += f"\nGitHub push failed:\n{e}"
 
     if errors:
         message += f"\n\n{len(errors)} file(s) failed to process (see terminal log)."
